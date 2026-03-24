@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tracing::{debug, info, trace, warn};
 
 use crate::exit_api::ExitApiClient;
-use crate::stream::proto::{ClientMessage, ServerMessage, StrategyConfigMsg, TakeProfitLevelMsg, WatchWalletEntryMsg};
+use crate::stream::proto::{ClientMessage, MirrorConfigMsg, ServerMessage, StrategyConfigMsg, TakeProfitLevelMsg, WatchWalletEntryMsg};
 
 const MIN_RECONNECT_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
@@ -168,6 +168,7 @@ impl StreamClient {
             send_mode: None,
             tip_lamports: None,
             watch_wallets: Vec::new(),
+            mirror_config: None,
         })
         .await
     }
@@ -185,7 +186,11 @@ impl StreamClient {
 }
 
 /// Stream configuration sent during initial websocket setup.
+///
+/// Use [`StreamConfigure::single_wallet`] or [`StreamConfigure::single_wallet_optional`]
+/// to construct. Mirror trading fields default to disabled.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct StreamConfigure {
     /// Wallet public keys to track.
     pub wallet_pubkeys: Vec<String>,
@@ -202,9 +207,27 @@ pub struct StreamConfigure {
     pub tip_lamports: Option<u64>,
     /// External wallets to monitor for copy trading.
     pub watch_wallets: Vec<WatchWalletEntryMsg>,
+    /// Mirror trading hardening configuration.
+    pub mirror_config: Option<MirrorConfigMsg>,
 }
 
 impl StreamConfigure {
+    /// Constructor for one or more wallets with a strategy.
+    ///
+    /// Mirror trading fields default to disabled. Set them on the returned
+    /// struct if needed.
+    pub fn new(wallet_pubkeys: Vec<String>, strategy: StrategyConfigMsg) -> Self {
+        Self {
+            wallet_pubkeys,
+            strategy,
+            deadline_timeout_sec: 0,
+            send_mode: None,
+            tip_lamports: None,
+            watch_wallets: Vec::new(),
+            mirror_config: None,
+        }
+    }
+
     /// Convenience constructor for a single wallet.
     pub fn single_wallet(wallet_pubkey: impl Into<String>, strategy: StrategyConfigMsg) -> Self {
         Self {
@@ -214,6 +237,7 @@ impl StreamConfigure {
             send_mode: None,
             tip_lamports: None,
             watch_wallets: Vec::new(),
+            mirror_config: None,
         }
     }
 
@@ -234,6 +258,7 @@ impl StreamConfigure {
             send_mode: None,
             tip_lamports: None,
             watch_wallets: Vec::new(),
+            mirror_config: None,
         }
     }
 }
@@ -593,6 +618,23 @@ impl StreamSender {
     ) -> Result<(), StreamClientError> {
         self.request_exit_signal(PositionSelector::PositionId(position_id), slippage_bps)
     }
+
+    /// Reports the outcome of a mirror buy transaction back to the stream.
+    ///
+    /// Call this after signing and submitting (or failing to submit) a
+    /// [`StreamEvent::MirrorBuySignal`] transaction. Allows the stream to
+    /// immediately clear pending state instead of waiting for the periodic
+    /// cleanup sweep.
+    pub fn mirror_buy_result(
+        &self,
+        mint: impl Into<String>,
+        success: bool,
+    ) -> Result<(), StreamClientError> {
+        self.send(ClientMessage::MirrorBuyResult {
+            mint: mint.into(),
+            success,
+        })
+    }
 }
 
 fn close_message(selector: PositionSelector) -> ClientMessage {
@@ -783,6 +825,7 @@ async fn run_connected_session(
         send_mode: configure.send_mode.clone(),
         tip_lamports: configure.tip_lamports,
         watch_wallets: configure.watch_wallets.clone(),
+        mirror_config: configure.mirror_config.clone(),
     };
     send_client_message(&mut socket, &configure_msg).await?;
     debug!(event = "stream_configure_sent");
@@ -930,6 +973,9 @@ fn server_msg_label(msg: &ServerMessage) -> &'static str {
         ServerMessage::TradeTick { .. } => "trade_tick",
         ServerMessage::Pong { .. } => "pong",
         ServerMessage::Error { .. } => "error",
+        ServerMessage::MirrorBuySignal { .. } => "mirror_buy_signal",
+        ServerMessage::MirrorBuyFailed { .. } => "mirror_buy_failed",
+        ServerMessage::MirrorWalletAutoDisabled { .. } => "mirror_wallet_auto_disabled",
     }
 }
 

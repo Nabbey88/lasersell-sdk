@@ -82,9 +82,21 @@ class AutoBuyConfigMsg(TypedDict, total=False):
     amount_usd1_units: NotRequired[int]
 
 
+class MirrorConfigMsg(TypedDict, total=False):
+    max_positions_per_wallet: int
+    cooldown_sec: int
+    skip_creator_tokens: bool
+    max_active_sol: float
+    buy_slippage_bps: int
+    min_liquidity_sol: float | None
+    max_entry_drift_pct: float | None
+    max_consecutive_losses: int | None
+
+
 class WatchWalletEntryMsg(TypedDict, total=False):
     pubkey: Required[str]
     auto_buy: NotRequired[AutoBuyConfigMsg]
+    mirror_sell: NotRequired[bool]
 
 
 class LimitsMsg(TypedDict):
@@ -109,6 +121,7 @@ class ConfigureClientMessage(TypedDict, total=False):
     send_mode: NotRequired[str]
     tip_lamports: NotRequired[int]
     watch_wallets: NotRequired[list[WatchWalletEntryMsg]]
+    mirror_config: NotRequired[MirrorConfigMsg]
 
 
 class UpdateStrategyClientMessage(TypedDict):
@@ -145,6 +158,12 @@ class UpdatePositionStrategyClientMessage(TypedDict):
     strategy: StrategyConfigMsg
 
 
+class MirrorBuyResultClientMessage(TypedDict):
+    type: Literal["mirror_buy_result"]
+    mint: str
+    success: bool
+
+
 ClientMessage = (
     PingClientMessage
     | ConfigureClientMessage
@@ -154,6 +173,7 @@ ClientMessage = (
     | UpdateWalletsClientMessage
     | UpdateWatchWalletsClientMessage
     | UpdatePositionStrategyClientMessage
+    | MirrorBuyResultClientMessage
 )
 
 
@@ -278,6 +298,35 @@ class TradeTickServerMessage(TypedDict, total=False):
     watched: NotRequired[bool]
 
 
+class MirrorBuySignalServerMessage(TypedDict, total=False):
+    type: Required[Literal["mirror_buy_signal"]]
+    session_id: Required[int]
+    watched_wallet: Required[str]
+    mint: Required[str]
+    user_wallet: Required[str]
+    amount_quote_units: Required[int]
+    input: Required[str]
+    unsigned_tx_b64: Required[str]
+    slippage_bps: Required[int]
+    send_mode: NotRequired[str]
+    tip_lamports: NotRequired[int]
+    market_context: NotRequired[MarketContextMsg]
+
+
+class MirrorBuyFailedServerMessage(TypedDict):
+    type: Literal["mirror_buy_failed"]
+    watched_wallet: str
+    mint: str
+    reason: str
+
+
+class MirrorWalletAutoDisabledServerMessage(TypedDict):
+    type: Literal["mirror_wallet_auto_disabled"]
+    watched_wallet: str
+    reason: str
+    loss_count: int
+
+
 ServerMessage = (
     HelloOkServerMessage
     | PongServerMessage
@@ -289,6 +338,9 @@ ServerMessage = (
     | PositionClosedServerMessage
     | ExitSignalWithTxServerMessage
     | TradeTickServerMessage
+    | MirrorBuySignalServerMessage
+    | MirrorBuyFailedServerMessage
+    | MirrorWalletAutoDisabledServerMessage
 )
 
 
@@ -325,6 +377,9 @@ def client_message_from_obj(value: object) -> ClientMessage:
         raw_watch_wallets = obj.get("watch_wallets")
         if raw_watch_wallets is not None and isinstance(raw_watch_wallets, list) and len(raw_watch_wallets) > 0:
             message["watch_wallets"] = _parse_watch_wallets(raw_watch_wallets)
+        raw_mirror_config = obj.get("mirror_config")
+        if raw_mirror_config is not None:
+            message["mirror_config"] = _parse_mirror_config(raw_mirror_config)
         return message
 
     if message_type == "update_strategy":
@@ -388,6 +443,16 @@ def client_message_from_obj(value: object) -> ClientMessage:
             "type": "update_position_strategy",
             "position_id": _as_int(obj.get("position_id"), "update_position_strategy.position_id"),
             "strategy": _parse_strategy_config(obj.get("strategy")),
+        }
+
+    if message_type == "mirror_buy_result":
+        raw_success = obj.get("success")
+        if not isinstance(raw_success, bool):
+            raise ValueError("mirror_buy_result.success must be a boolean")
+        return {
+            "type": "mirror_buy_result",
+            "mint": _as_string(obj.get("mint"), "mirror_buy_result.mint"),
+            "success": raw_success,
         }
 
     raise ValueError(f"unsupported client message type: {message_type}")
@@ -652,6 +717,42 @@ def server_message_from_obj(value: object) -> ServerMessage:
         _set_optional_bool(message, "watched", obj.get("watched"), "trade_tick.watched")
         return message
 
+    if message_type == "mirror_buy_signal":
+        message = cast(
+            MirrorBuySignalServerMessage,
+            {
+                "type": "mirror_buy_signal",
+                "session_id": _as_int(obj.get("session_id"), "mirror_buy_signal.session_id"),
+                "watched_wallet": _as_string(obj.get("watched_wallet"), "mirror_buy_signal.watched_wallet"),
+                "mint": _as_string(obj.get("mint"), "mirror_buy_signal.mint"),
+                "user_wallet": _as_string(obj.get("user_wallet"), "mirror_buy_signal.user_wallet"),
+                "amount_quote_units": _as_int(obj.get("amount_quote_units"), "mirror_buy_signal.amount_quote_units"),
+                "input": _as_string(obj.get("input"), "mirror_buy_signal.input"),
+                "unsigned_tx_b64": _as_string(obj.get("unsigned_tx_b64"), "mirror_buy_signal.unsigned_tx_b64"),
+                "slippage_bps": _as_int(obj.get("slippage_bps"), "mirror_buy_signal.slippage_bps"),
+            },
+        )
+        _set_optional_str(message, "send_mode", obj.get("send_mode"), "mirror_buy_signal.send_mode")
+        _set_optional_int(message, "tip_lamports", obj.get("tip_lamports"), "mirror_buy_signal.tip_lamports")
+        _set_optional_market_context(message, "market_context", obj.get("market_context"), "mirror_buy_signal.market_context")
+        return message
+
+    if message_type == "mirror_buy_failed":
+        return {
+            "type": "mirror_buy_failed",
+            "watched_wallet": _as_string(obj.get("watched_wallet"), "mirror_buy_failed.watched_wallet"),
+            "mint": _as_string(obj.get("mint"), "mirror_buy_failed.mint"),
+            "reason": _as_string(obj.get("reason"), "mirror_buy_failed.reason"),
+        }
+
+    if message_type == "mirror_wallet_auto_disabled":
+        return {
+            "type": "mirror_wallet_auto_disabled",
+            "watched_wallet": _as_string(obj.get("watched_wallet"), "mirror_wallet_auto_disabled.watched_wallet"),
+            "reason": _as_string(obj.get("reason"), "mirror_wallet_auto_disabled.reason"),
+            "loss_count": _as_int(obj.get("loss_count"), "mirror_wallet_auto_disabled.loss_count"),
+        }
+
     raise ValueError(f"unsupported server message type: {message_type}")
 
 
@@ -695,7 +796,53 @@ def _parse_watch_wallets(value: object) -> list[WatchWalletEntryMsg]:
             if usd1 is not None:
                 auto_buy["amount_usd1_units"] = usd1
             entry["auto_buy"] = auto_buy
+        raw_mirror_sell = entry_obj.get("mirror_sell")
+        if raw_mirror_sell is not None:
+            if not isinstance(raw_mirror_sell, bool):
+                raise ValueError(f"watch_wallets[{idx}].mirror_sell must be a boolean")
+            entry["mirror_sell"] = raw_mirror_sell
         result.append(entry)
+    return result
+
+
+def _parse_mirror_config(value: object) -> MirrorConfigMsg:
+    obj = _as_record(value, "mirror_config")
+    result: MirrorConfigMsg = {}
+
+    raw = obj.get("max_positions_per_wallet")
+    if raw is not None:
+        result["max_positions_per_wallet"] = _as_int(raw, "mirror_config.max_positions_per_wallet")
+
+    raw = obj.get("cooldown_sec")
+    if raw is not None:
+        result["cooldown_sec"] = _as_int(raw, "mirror_config.cooldown_sec")
+
+    raw = obj.get("skip_creator_tokens")
+    if raw is not None:
+        if not isinstance(raw, bool):
+            raise ValueError("mirror_config.skip_creator_tokens must be a boolean")
+        result["skip_creator_tokens"] = raw
+
+    raw = obj.get("max_active_sol")
+    if raw is not None:
+        result["max_active_sol"] = _as_float(raw, "mirror_config.max_active_sol")
+
+    raw = obj.get("buy_slippage_bps")
+    if raw is not None:
+        result["buy_slippage_bps"] = _as_int(raw, "mirror_config.buy_slippage_bps")
+
+    raw = obj.get("min_liquidity_sol")
+    if raw is not None:
+        result["min_liquidity_sol"] = _as_float(raw, "mirror_config.min_liquidity_sol")
+
+    raw = obj.get("max_entry_drift_pct")
+    if raw is not None:
+        result["max_entry_drift_pct"] = _as_float(raw, "mirror_config.max_entry_drift_pct")
+
+    raw = obj.get("max_consecutive_losses")
+    if raw is not None:
+        result["max_consecutive_losses"] = _as_int(raw, "mirror_config.max_consecutive_losses")
+
     return result
 
 
@@ -949,6 +1096,11 @@ __all__ = [
     "LiquiditySnapshotServerMessage",
     "MarketContextMsg",
     "MarketTypeMsg",
+    "MirrorBuyFailedServerMessage",
+    "MirrorBuyResultClientMessage",
+    "MirrorBuySignalServerMessage",
+    "MirrorConfigMsg",
+    "MirrorWalletAutoDisabledServerMessage",
     "PnlUpdateServerMessage",
     "PositionClosedServerMessage",
     "PositionOpenedServerMessage",

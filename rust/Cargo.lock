@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "lasersell-sdk"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "axum",
  "base64 0.21.7",
@@ -972,9 +972,9 @@ dependencies = [
 
 [[package]]
 name = "lasersell-stream-proto"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00baf688a9de8c6af7695a813a2082ce155bb8252aaf13b827b112a9c0ef01c9"
+checksum = "01776f2aa260da6227c245dd6ab06ea8986d9a973f2745727321ce119651d6e7"
 dependencies = [
  "serde",
  "serde_json",

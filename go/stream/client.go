@@ -130,6 +130,7 @@ type StreamConfigure struct {
 	SendMode           *string               `json:"send_mode,omitempty"`
 	TipLamports        *uint64               `json:"tip_lamports,omitempty"`
 	WatchWallets       []WatchWalletEntryMsg `json:"watch_wallets,omitempty"`
+	MirrorConfig       *MirrorConfigMsg      `json:"mirror_config,omitempty"`
 }
 
 // OptionalStrategyConfig holds optional TP/SL/trailing settings where nil means disabled.
@@ -365,6 +366,11 @@ func (s *StreamSender) UpdatePositionStrategy(positionID uint64, strategy Strate
 	return s.Send(UpdatePositionStrategyClientMessage{PositionID: positionID, Strategy: strategy})
 }
 
+// MirrorBuyResult reports the result of a mirror buy attempt back to the stream.
+func (s *StreamSender) MirrorBuyResult(mint string, success bool) error {
+	return s.Send(MirrorBuyResultClientMessage{Mint: mint, Success: success})
+}
+
 type sessionOutcome int
 
 const (
@@ -553,6 +559,7 @@ func (w *streamConnectionWorker) runConnectedSession(
 		SendMode:      w.configure.SendMode,
 		TipLamports:   w.configure.TipLamports,
 		WatchWallets:  w.configure.WatchWallets,
+		MirrorConfig:  w.configure.MirrorConfig,
 	}
 	if err := writeClientMessage(w.ctx, conn, configureMessage); err != nil {
 		if w.ctx.Err() != nil {

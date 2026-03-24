@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Callable, Mapping, TypedDict, cast
 
 from .proto import (
     ClientMessage,
+    MirrorConfigMsg,
     RequestExitSignalClientMessage,
     ServerMessage,
     StrategyConfigMsg,
@@ -39,6 +40,7 @@ class StreamConfigure:
     send_mode: str | None = None
     tip_lamports: int | None = None
     watch_wallets: list[WatchWalletEntryMsg] | None = None
+    mirror_config: MirrorConfigMsg | None = None
 
 
 class OptionalStrategyConfig(TypedDict, total=False):
@@ -348,6 +350,9 @@ class StreamSender:
     def update_position_strategy(self, position_id: int, strategy: StrategyConfigMsg) -> None:
         self.send({"type": "update_position_strategy", "position_id": position_id, "strategy": strategy})
 
+    def mirror_buy_result(self, mint: str, success: bool) -> None:
+        self.send({"type": "mirror_buy_result", "mint": mint, "success": success})
+
 
 PositionSelector = dict[str, int | str]
 PositionSelectorInput = int | str | Mapping[str, object]
@@ -442,6 +447,8 @@ class StreamConnectionWorker:
                 configure_message["tip_lamports"] = self._configure.tip_lamports
             if self._configure.watch_wallets is not None and len(self._configure.watch_wallets) > 0:
                 configure_message["watch_wallets"] = list(self._configure.watch_wallets)
+            if self._configure.mirror_config is not None:
+                configure_message["mirror_config"] = dict(self._configure.mirror_config)
             await _send_client_message(socket, configure_message)
 
             # Server responds with hello_ok after processing configure.

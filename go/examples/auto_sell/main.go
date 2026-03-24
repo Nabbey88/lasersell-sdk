@@ -58,8 +58,8 @@ func main() {
 			TargetProfitPct(5.0).
 			StopLossPct(1.5).
 			TakeProfitLevels([]stream.TakeProfitLevelMsg{
-				{ProfitPct: 3.0, SellPct: 30.0, TrailingStopPct: 0.0},
-				{ProfitPct: 5.0, SellPct: 100.0, TrailingStopPct: 1.0},
+				{TriggerPct: 3.0, SellPct: 30.0, TrailingAdjPct: 0.0},
+				{TriggerPct: 5.0, SellPct: 100.0, TrailingAdjPct: 1.0},
 			}).
 			Build(),
 		DeadlineTimeoutSec: 45,

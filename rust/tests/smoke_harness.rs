@@ -77,12 +77,10 @@ async fn stream_client_ws_smoke_connect_configure_request_exit_signal() {
 
     let client = StreamClient::new(SecretString::new(TEST_API_KEY.to_string()));
     let mut connection = client
-        .connect(StreamConfigure {
-            wallet_pubkeys: vec![TEST_WALLET.to_string()],
-            strategy: expected_strategy,
-            deadline_timeout_sec: 45,
-            send_mode: None,
-            tip_lamports: None,
+        .connect({
+            let mut c = StreamConfigure::single_wallet(TEST_WALLET.to_string(), expected_strategy);
+            c.deadline_timeout_sec = 45;
+            c
         })
         .await
         .expect("connect stream client to mock ws server");
@@ -254,6 +252,7 @@ async fn run_ws_protocol(
                 max_wallets_per_session: 8,
                 max_positions_per_wallet: 64,
                 max_sessions_per_api_key: 1,
+                max_watch_wallets_per_session: 10,
             },
         },
     )
@@ -321,6 +320,8 @@ async fn run_ws_protocol(
             unsigned_tx_b64: DUMMY_TX_B64.to_string(),
             sell_tokens: None,
             level_index: None,
+            mirror_source: None,
+            watched: false,
         },
     )
     .await?;

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use tokio::sync::mpsc;
 
@@ -133,6 +133,26 @@ pub enum StreamEvent {
     TradeTick {
         /// Resolved position handle if known.
         handle: Option<PositionHandle>,
+        /// Original underlying server message.
+        message: ServerMessage,
+    },
+    /// Mirror buy signal with unsigned buy transaction payload.
+    ///
+    /// Emitted when a watched wallet opens a position and the stream builds
+    /// an unsigned buy transaction for the user's wallet. The client should
+    /// sign and submit the transaction, then send a `MirrorBuyResult` message
+    /// back to the stream.
+    MirrorBuySignal {
+        /// Original underlying server message.
+        message: ServerMessage,
+    },
+    /// A mirror buy could not be executed.
+    MirrorBuyFailed {
+        /// Original underlying server message.
+        message: ServerMessage,
+    },
+    /// A watched wallet was auto-disabled (e.g. consecutive loss breaker).
+    MirrorWalletAutoDisabled {
         /// Original underlying server message.
         message: ServerMessage,
     },
@@ -448,6 +468,18 @@ impl StreamSession {
             ServerMessage::TradeTick { position_id, .. } => {
                 let handle = self.find_position(*position_id, None);
                 StreamEvent::TradeTick { handle, message }
+            }
+            ServerMessage::MirrorBuySignal { .. } => {
+                info!(event = "session_mirror_buy_signal_received");
+                StreamEvent::MirrorBuySignal { message }
+            }
+            ServerMessage::MirrorBuyFailed { .. } => {
+                warn!(event = "session_mirror_buy_failed");
+                StreamEvent::MirrorBuyFailed { message }
+            }
+            ServerMessage::MirrorWalletAutoDisabled { .. } => {
+                warn!(event = "session_mirror_wallet_auto_disabled");
+                StreamEvent::MirrorWalletAutoDisabled { message }
             }
             _ => StreamEvent::Message(message),
         }

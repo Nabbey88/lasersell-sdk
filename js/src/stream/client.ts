@@ -6,6 +6,7 @@ import {
   serverMessageFromText,
   type ClientMessage,
   type ConfigureClientMessage,
+  type MirrorConfigMsg,
   type ServerMessage,
   type StrategyConfigMsg,
   type TakeProfitLevelMsg,
@@ -26,6 +27,7 @@ export interface StreamConfigure {
   send_mode?: string;
   tip_lamports?: number;
   watch_wallets?: WatchWalletEntryMsg[];
+  mirror_config?: MirrorConfigMsg;
 }
 
 export interface OptionalStrategyConfig {
@@ -489,6 +491,14 @@ export class StreamSender {
       strategy,
     });
   }
+
+  mirrorBuyResult(mint: string, success: boolean): void {
+    this.send({
+      type: "mirror_buy_result",
+      mint,
+      success,
+    });
+  }
 }
 
 function closeMessage(selector: PositionSelector): ClientMessage {
@@ -734,6 +744,9 @@ class StreamConnectionWorker {
       }
       if (this.configure.watch_wallets !== undefined && this.configure.watch_wallets.length > 0) {
         configureMessage.watch_wallets = [...this.configure.watch_wallets];
+      }
+      if (this.configure.mirror_config !== undefined) {
+        configureMessage.mirror_config = { ...this.configure.mirror_config };
       }
       await sendClientMessage(socket, configureMessage);
 

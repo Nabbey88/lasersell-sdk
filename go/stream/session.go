@@ -36,8 +36,11 @@ const (
 	StreamEventTypePositionClosed   StreamEventType = "position_closed"
 	StreamEventTypeExitSignalWithTx StreamEventType = "exit_signal_with_tx"
 	StreamEventTypePnlUpdate           StreamEventType = "pnl_update"
-	StreamEventTypeLiquiditySnapshot StreamEventType = "liquidity_snapshot"
-	StreamEventTypeTradeTick         StreamEventType = "trade_tick"
+	StreamEventTypeLiquiditySnapshot        StreamEventType = "liquidity_snapshot"
+	StreamEventTypeTradeTick                StreamEventType = "trade_tick"
+	StreamEventTypeMirrorBuySignal          StreamEventType = "mirror_buy_signal"
+	StreamEventTypeMirrorBuyFailed          StreamEventType = "mirror_buy_failed"
+	StreamEventTypeMirrorWalletAutoDisabled StreamEventType = "mirror_wallet_auto_disabled"
 )
 
 // StreamEvent maps raw server messages into position-aware events.
@@ -299,6 +302,21 @@ func (s *StreamSession) applyMessage(message ServerMessage) StreamEvent {
 		return StreamEvent{
 			Type:    StreamEventTypeTradeTick,
 			Handle:  cloneHandlePtrFromPtr(handle),
+			Message: message,
+		}
+	case MirrorBuySignalServerMessage:
+		return StreamEvent{
+			Type:    StreamEventTypeMirrorBuySignal,
+			Message: message,
+		}
+	case MirrorBuyFailedServerMessage:
+		return StreamEvent{
+			Type:    StreamEventTypeMirrorBuyFailed,
+			Message: message,
+		}
+	case MirrorWalletAutoDisabledServerMessage:
+		return StreamEvent{
+			Type:    StreamEventTypeMirrorWalletAutoDisabled,
 			Message: message,
 		}
 	default:

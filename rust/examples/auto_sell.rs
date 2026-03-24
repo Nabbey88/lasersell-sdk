@@ -69,9 +69,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     api_client.register_wallet(&proof, None).await?;
 
     let client = StreamClient::new(SecretString::new(api_key));
-    let configure = StreamConfigure {
+    let mut configure = StreamConfigure::new(
         wallet_pubkeys,
-        strategy: StrategyConfigBuilder::new()
+        StrategyConfigBuilder::new()
             .target_profit_pct(5.0)
             .stop_loss_pct(1.5)
             .take_profit_levels(vec![
@@ -79,10 +79,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 TakeProfitLevelMsg { profit_pct: 5.0, sell_pct: 100.0, trailing_stop_pct: 1.0 },
             ])
             .build(),
-        deadline_timeout_sec: 45,
-        send_mode: None,
-        tip_lamports: None,
-    };
+    );
+    configure.deadline_timeout_sec = 45;
 
     let mut session = StreamSession::connect(&client, configure).await?;
     let mut submissions = JoinSet::new();

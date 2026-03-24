@@ -1,17 +1,18 @@
 //! Demonstrates wallet registration (required for all stream connections)
-//! and copy trading with watch wallets.
+//! and copy/mirror trading with watch wallets.
 //!
 //! Demonstrates:
 //! 1. Proving wallet ownership with `prove_ownership` (local Ed25519 signature).
 //! 2. Registering the wallet with the LaserSell API.
-//! 3. Connecting with `connect_with_wallets`.
-//! 4. Copy trading via watch wallets.
-//! 5. Per-position strategy overrides.
+//! 3. Connecting with `StreamSession` for typed events.
+//! 4. Copy trading via watch wallets with mirror buy handling.
+//! 5. Per-position strategy overrides for copied positions.
+//! 6. Sending `MirrorBuyResult` feedback after signing mirror buy transactions.
 
 use std::error::Error;
 
 use lasersell_sdk::exit_api::{prove_ownership, ExitApiClient};
-use lasersell_sdk::stream::client::{StreamClient, StrategyConfigBuilder};
+use lasersell_sdk::stream::client::{StreamClient, StreamConfigure, StrategyConfigBuilder};
 use lasersell_sdk::stream::proto::{ServerMessage, TakeProfitLevelMsg, WatchWalletEntryMsg};
 use lasersell_sdk::stream::session::{StreamEvent, StreamSession};
 use lasersell_sdk::tx::{send_transaction, sign_unsigned_tx, SendTarget};
@@ -48,28 +49,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .breakeven_trail_pct(2.0)
         .build();
 
-    // 4. Connect with registered wallet
+    // 4. Connect with StreamSession for typed events
+    //
+    // Watch wallets enable copy/mirror trading. When a watched wallet buys a
+    // token, the stream builds an unsigned buy transaction and sends it as a
+    // MirrorBuySignal. Set `auto_buy` with amounts to enable this, or leave
+    // it as `None` to watch positions without auto-buying.
+    //
+    // Mirror trading hardening (rate limits, SOL caps, liquidity checks) can
+    // be configured via `configure.mirror_config`. Defaults are safe: 1 max
+    // position per wallet, 30s cooldown, 5 SOL exposure cap.
     let stream_client = StreamClient::new(SecretString::new(api_key));
-    let mut session = stream_client
-        .connect_with_wallets(&[proof], strategy, 120)
-        .await?;
-    println!("Stream connected");
-
-    // 5. Add a watch wallet for copy trading (optional — only needed if mirroring external wallets)
-    session.sender().update_watch_wallets(vec![
+    let wallet_pubkey = proof.wallet_pubkey.clone();
+    let mut configure = StreamConfigure::single_wallet(wallet_pubkey, strategy);
+    configure.deadline_timeout_sec = 120;
+    configure.watch_wallets = vec![
         WatchWalletEntryMsg {
             pubkey: watch_wallet_pubkey.to_string(),
-            auto_buy: None,
+            auto_buy: None,      // None = watch-only, Some(..) = auto-mirror-buy
+            mirror_sell: false,   // reserved, currently unused
         },
-    ])?;
-    println!("Watching wallet: {watch_wallet_pubkey}");
+    ];
+    let mut session = StreamSession::connect(&stream_client, configure).await?;
+    println!("Stream connected, watching wallet: {watch_wallet_pubkey}");
 
     // 6. Event loop
     while let Some(event) = session.recv().await {
         match event {
             StreamEvent::PositionOpened { handle, message, .. } => {
                 let watched = match &message {
-                    ServerMessage::PositionOpened { watched, .. } => watched.unwrap_or(false),
+                    ServerMessage::PositionOpened { watched, .. } => *watched,
                     _ => false,
                 };
                 println!("Position opened: {} (watched: {})", handle.mint, watched);
@@ -96,6 +105,41 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 let signature =
                     send_transaction(&http, &SendTarget::HeliusSender, &signed_tx).await?;
                 println!("Exit: {signature}");
+            }
+            // Mirror buy: the stream built an unsigned buy TX for a watched wallet's trade.
+            // Sign it, submit, and report the result back so the stream can track state.
+            StreamEvent::MirrorBuySignal {
+                message: ServerMessage::MirrorBuySignal { mint, unsigned_tx_b64, watched_wallet, .. },
+            } => {
+                println!("Mirror buy signal: {mint} (watched: {watched_wallet})");
+                match sign_unsigned_tx(&unsigned_tx_b64, &keypair) {
+                    Ok(signed_tx) => {
+                        match send_transaction(&http, &SendTarget::HeliusSender, &signed_tx).await {
+                            Ok(sig) => {
+                                println!("Mirror buy submitted: {sig}");
+                                session.sender().mirror_buy_result(&mint, true)?;
+                            }
+                            Err(e) => {
+                                println!("Mirror buy send failed: {e}");
+                                session.sender().mirror_buy_result(&mint, false)?;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        println!("Mirror buy sign failed: {e}");
+                        session.sender().mirror_buy_result(&mint, false)?;
+                    }
+                }
+            }
+            StreamEvent::MirrorBuyFailed { message } => {
+                if let ServerMessage::MirrorBuyFailed { watched_wallet, mint, reason } = message {
+                    println!("Mirror buy failed: {mint} (watched: {watched_wallet}): {reason}");
+                }
+            }
+            StreamEvent::MirrorWalletAutoDisabled { message } => {
+                if let ServerMessage::MirrorWalletAutoDisabled { watched_wallet, reason, .. } = message {
+                    println!("Watched wallet auto-disabled: {watched_wallet} ({reason})");
+                }
             }
             _ => {}
         }

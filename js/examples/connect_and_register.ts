@@ -60,9 +60,25 @@ async function main(): Promise<void> {
   const session = await streamClient.connectWithWallets([proof], strategy, 120);
   console.log("Stream connected");
 
-  // 5. Add a watch wallet for copy trading (optional — only needed if mirroring external wallets)
+  // 5. Add a watch wallet for copy/mirror trading (optional)
+  //
+  // mirror_sell: true enables mirror selling — when the watched wallet sells,
+  // the stream will auto-exit your mirrored position too.
+  //
+  // Mirror trading configuration is set via mirror_config on the StreamConfigure
+  // object passed to connect(). Example fields:
+  //   mirror_config: {
+  //     max_positions_per_wallet: 3,   // max open mirror positions per watched wallet
+  //     cooldown_sec: 30,              // seconds between mirror buys for the same mint
+  //     skip_creator_tokens: true,     // skip tokens created by the watched wallet
+  //     max_active_sol: 5.0,           // max SOL exposure across all mirror positions
+  //     buy_slippage_bps: 500,         // slippage for mirror buy transactions
+  //     min_liquidity_sol: 10.0,       // skip tokens with pool liquidity below this (null = no limit)
+  //     max_entry_drift_pct: 15.0,     // skip if price drifted too far since watched wallet bought (null = no limit)
+  //     max_consecutive_losses: 5,     // auto-disable wallet after N consecutive losses (null = no limit)
+  //   }
   session.sender().updateWatchWallets([
-    { pubkey: watchWalletPubkey },
+    { pubkey: watchWalletPubkey, mirror_sell: true },
   ]);
   console.log(`Watching wallet: ${watchWalletPubkey}`);
 
@@ -89,6 +105,37 @@ async function main(): Promise<void> {
       const signed = signUnsignedTx(event.message.unsigned_tx_b64, signer);
       const signature = await sendTransaction(sendTargetHeliusSender(), signed);
       console.log(`Exit: ${signature}`);
+    }
+
+    // Mirror buy signal: the stream built a buy transaction for a token that a watched
+    // wallet just bought. Sign it, submit it, then report the result back so the stream
+    // can track the position.
+    if (event.type === "mirror_buy_signal") {
+      const signal = event.message;
+      console.log(`Mirror buy signal: ${signal.mint} from ${signal.watched_wallet}`);
+      try {
+        const signed = signUnsignedTx(signal.unsigned_tx_b64, signer);
+        const signature = await sendTransaction(sendTargetHeliusSender(), signed);
+        console.log(`Mirror buy submitted: ${signature}`);
+        session.sender().mirrorBuyResult(signal.mint, true);
+      } catch (err) {
+        console.error(`Mirror buy failed for ${signal.mint}:`, err);
+        session.sender().mirrorBuyResult(signal.mint, false);
+      }
+    }
+
+    // Mirror buy failed: the stream could not build a mirror buy transaction
+    // (e.g., insufficient liquidity, unsupported market, cooldown active).
+    if (event.type === "mirror_buy_failed") {
+      const msg = event.message;
+      console.warn(`Mirror buy failed: ${msg.mint} from ${msg.watched_wallet} — ${msg.reason}`);
+    }
+
+    // Mirror wallet auto-disabled: too many consecutive losses; the stream
+    // stopped mirroring this wallet. Re-enable by calling updateWatchWallets.
+    if (event.type === "mirror_wallet_auto_disabled") {
+      const msg = event.message;
+      console.warn(`Mirror wallet auto-disabled: ${msg.watched_wallet} — ${msg.reason} (losses: ${msg.loss_count})`);
     }
   }
 }

@@ -10,6 +10,9 @@ import {
 } from "./client.js";
 import type {
   LiquiditySnapshotServerMessage,
+  MirrorBuyFailedServerMessage,
+  MirrorBuySignalServerMessage,
+  MirrorWalletAutoDisabledServerMessage,
   ServerMessage,
   SlippageBandMsg,
   StrategyConfigMsg,
@@ -68,6 +71,18 @@ export type StreamEvent =
       type: "trade_tick";
       handle?: PositionHandle;
       message: ServerMessage;
+    }
+  | {
+      type: "mirror_buy_signal";
+      message: MirrorBuySignalServerMessage;
+    }
+  | {
+      type: "mirror_buy_failed";
+      message: MirrorBuyFailedServerMessage;
+    }
+  | {
+      type: "mirror_wallet_auto_disabled";
+      message: MirrorWalletAutoDisabledServerMessage;
     };
 
 export class StreamSession {
@@ -266,6 +281,24 @@ export class StreamSession {
         return {
           type: "trade_tick",
           handle: handle ? { ...handle } : undefined,
+          message,
+        };
+      }
+      case "mirror_buy_signal": {
+        return {
+          type: "mirror_buy_signal",
+          message,
+        };
+      }
+      case "mirror_buy_failed": {
+        return {
+          type: "mirror_buy_failed",
+          message,
+        };
+      }
+      case "mirror_wallet_auto_disabled": {
+        return {
+          type: "mirror_wallet_auto_disabled",
           message,
         };
       }

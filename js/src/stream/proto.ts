@@ -73,6 +73,18 @@ export interface AutoBuyConfigMsg {
 export interface WatchWalletEntryMsg {
   pubkey: string;
   auto_buy?: AutoBuyConfigMsg;
+  mirror_sell?: boolean;
+}
+
+export interface MirrorConfigMsg {
+  max_positions_per_wallet?: number;
+  cooldown_sec?: number;
+  skip_creator_tokens?: boolean;
+  max_active_sol?: number;
+  buy_slippage_bps?: number;
+  min_liquidity_sol?: number | null;
+  max_entry_drift_pct?: number | null;
+  max_consecutive_losses?: number | null;
 }
 
 export interface LimitsMsg {
@@ -97,6 +109,7 @@ export interface ConfigureClientMessage {
   send_mode?: string;
   tip_lamports?: number;
   watch_wallets?: WatchWalletEntryMsg[];
+  mirror_config?: MirrorConfigMsg;
 }
 
 export interface UpdateStrategyClientMessage {
@@ -133,6 +146,12 @@ export interface UpdatePositionStrategyClientMessage {
   strategy: StrategyConfigMsg;
 }
 
+export interface MirrorBuyResultClientMessage {
+  type: "mirror_buy_result";
+  mint: string;
+  success: boolean;
+}
+
 export type ClientMessage =
   | PingClientMessage
   | ConfigureClientMessage
@@ -141,7 +160,8 @@ export type ClientMessage =
   | RequestExitSignalClientMessage
   | UpdateWalletsClientMessage
   | UpdateWatchWalletsClientMessage
-  | UpdatePositionStrategyClientMessage;
+  | UpdatePositionStrategyClientMessage
+  | MirrorBuyResultClientMessage;
 
 export interface HelloOkServerMessage {
   type: "hello_ok";
@@ -264,6 +284,35 @@ export interface TradeTickServerMessage {
   watched: boolean;
 }
 
+export interface MirrorBuySignalServerMessage {
+  type: "mirror_buy_signal";
+  session_id: number;
+  watched_wallet: string;
+  mint: string;
+  user_wallet: string;
+  amount_quote_units: number;
+  input: string;
+  unsigned_tx_b64: string;
+  slippage_bps: number;
+  send_mode?: string;
+  tip_lamports?: number;
+  market_context?: MarketContextMsg;
+}
+
+export interface MirrorBuyFailedServerMessage {
+  type: "mirror_buy_failed";
+  watched_wallet: string;
+  mint: string;
+  reason: string;
+}
+
+export interface MirrorWalletAutoDisabledServerMessage {
+  type: "mirror_wallet_auto_disabled";
+  watched_wallet: string;
+  reason: string;
+  loss_count: number;
+}
+
 export type ServerMessage =
   | HelloOkServerMessage
   | PongServerMessage
@@ -274,7 +323,10 @@ export type ServerMessage =
   | PositionOpenedServerMessage
   | PositionClosedServerMessage
   | ExitSignalWithTxServerMessage
-  | TradeTickServerMessage;
+  | TradeTickServerMessage
+  | MirrorBuySignalServerMessage
+  | MirrorBuyFailedServerMessage
+  | MirrorWalletAutoDisabledServerMessage;
 
 export function clientMessageFromText(text: string): ClientMessage {
   let parsed: unknown;
@@ -315,6 +367,10 @@ export function clientMessageFromUnknown(value: unknown): ClientMessage {
       const watch_wallets = optionalWatchWallets(obj.watch_wallets);
       if (watch_wallets !== undefined && watch_wallets.length > 0) {
         msg.watch_wallets = watch_wallets;
+      }
+      const mirror_config = optionalMirrorConfig(obj.mirror_config);
+      if (mirror_config !== undefined) {
+        msg.mirror_config = mirror_config;
       }
       return msg;
     }
@@ -371,6 +427,13 @@ export function clientMessageFromUnknown(value: unknown): ClientMessage {
         type: "update_position_strategy",
         position_id: asNumber(obj.position_id, "update_position_strategy.position_id"),
         strategy: parseStrategyConfig(obj.strategy),
+      };
+    }
+    case "mirror_buy_result": {
+      return {
+        type: "mirror_buy_result",
+        mint: asString(obj.mint, "mirror_buy_result.mint"),
+        success: obj.success === true,
       };
     }
     default:
@@ -631,6 +694,48 @@ export function serverMessageFromUnknown(value: unknown): ServerMessage {
         watched: optionalBoolean(obj.watched, "trade_tick.watched") ?? false,
       };
     }
+    case "mirror_buy_signal": {
+      const msg: MirrorBuySignalServerMessage = {
+        type: "mirror_buy_signal",
+        session_id: asNumber(obj.session_id, "mirror_buy_signal.session_id"),
+        watched_wallet: asString(obj.watched_wallet, "mirror_buy_signal.watched_wallet"),
+        mint: asString(obj.mint, "mirror_buy_signal.mint"),
+        user_wallet: asString(obj.user_wallet, "mirror_buy_signal.user_wallet"),
+        amount_quote_units: asNumber(obj.amount_quote_units, "mirror_buy_signal.amount_quote_units"),
+        input: asString(obj.input, "mirror_buy_signal.input"),
+        unsigned_tx_b64: asString(obj.unsigned_tx_b64, "mirror_buy_signal.unsigned_tx_b64"),
+        slippage_bps: asNumber(obj.slippage_bps, "mirror_buy_signal.slippage_bps"),
+      };
+      const send_mode = optionalString(obj.send_mode, "mirror_buy_signal.send_mode");
+      if (send_mode !== undefined) {
+        msg.send_mode = send_mode;
+      }
+      const tip_lamports = optionalNumber(obj.tip_lamports, "mirror_buy_signal.tip_lamports");
+      if (tip_lamports !== undefined) {
+        msg.tip_lamports = tip_lamports;
+      }
+      const market_context = optionalMarketContext(obj.market_context, "mirror_buy_signal.market_context");
+      if (market_context !== undefined) {
+        msg.market_context = market_context;
+      }
+      return msg;
+    }
+    case "mirror_buy_failed": {
+      return {
+        type: "mirror_buy_failed",
+        watched_wallet: asString(obj.watched_wallet, "mirror_buy_failed.watched_wallet"),
+        mint: asString(obj.mint, "mirror_buy_failed.mint"),
+        reason: asString(obj.reason, "mirror_buy_failed.reason"),
+      };
+    }
+    case "mirror_wallet_auto_disabled": {
+      return {
+        type: "mirror_wallet_auto_disabled",
+        watched_wallet: asString(obj.watched_wallet, "mirror_wallet_auto_disabled.watched_wallet"),
+        reason: asString(obj.reason, "mirror_wallet_auto_disabled.reason"),
+        loss_count: asNumber(obj.loss_count, "mirror_wallet_auto_disabled.loss_count"),
+      };
+    }
     default:
       throw new Error(`unsupported server message type: ${type}`);
   }
@@ -817,6 +922,10 @@ function parseWatchWallets(value: unknown): WatchWalletEntryMsg[] {
       }
       result.auto_buy = autoBuy;
     }
+    const mirror_sell = optionalBoolean(entry.mirror_sell, `watch_wallets[${idx}].mirror_sell`);
+    if (mirror_sell !== undefined) {
+      result.mirror_sell = mirror_sell;
+    }
     return result;
   });
 }
@@ -826,6 +935,47 @@ function optionalWatchWallets(value: unknown): WatchWalletEntryMsg[] | undefined
     return undefined;
   }
   return parseWatchWallets(value);
+}
+
+function optionalMirrorConfig(value: unknown): MirrorConfigMsg | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const obj = asRecord(value, "mirror_config");
+  const result: MirrorConfigMsg = {};
+  const max_positions_per_wallet = optionalNumber(obj.max_positions_per_wallet, "mirror_config.max_positions_per_wallet");
+  if (max_positions_per_wallet !== undefined) {
+    result.max_positions_per_wallet = max_positions_per_wallet;
+  }
+  const cooldown_sec = optionalNumber(obj.cooldown_sec, "mirror_config.cooldown_sec");
+  if (cooldown_sec !== undefined) {
+    result.cooldown_sec = cooldown_sec;
+  }
+  const skip_creator_tokens = optionalBoolean(obj.skip_creator_tokens, "mirror_config.skip_creator_tokens");
+  if (skip_creator_tokens !== undefined) {
+    result.skip_creator_tokens = skip_creator_tokens;
+  }
+  const max_active_sol = optionalNumber(obj.max_active_sol, "mirror_config.max_active_sol");
+  if (max_active_sol !== undefined) {
+    result.max_active_sol = max_active_sol;
+  }
+  const buy_slippage_bps = optionalNumber(obj.buy_slippage_bps, "mirror_config.buy_slippage_bps");
+  if (buy_slippage_bps !== undefined) {
+    result.buy_slippage_bps = buy_slippage_bps;
+  }
+  const min_liquidity_sol = optionalNullableNumber(obj.min_liquidity_sol, "mirror_config.min_liquidity_sol");
+  if (min_liquidity_sol !== undefined) {
+    result.min_liquidity_sol = min_liquidity_sol;
+  }
+  const max_entry_drift_pct = optionalNullableNumber(obj.max_entry_drift_pct, "mirror_config.max_entry_drift_pct");
+  if (max_entry_drift_pct !== undefined) {
+    result.max_entry_drift_pct = max_entry_drift_pct;
+  }
+  const max_consecutive_losses = optionalNullableNumber(obj.max_consecutive_losses, "mirror_config.max_consecutive_losses");
+  if (max_consecutive_losses !== undefined) {
+    result.max_consecutive_losses = max_consecutive_losses;
+  }
+  return result;
 }
 
 function optionalBoolean(value: unknown, path: string): boolean | undefined {
@@ -848,6 +998,16 @@ function optionalString(value: unknown, path: string): string | undefined {
 function optionalNumber(value: unknown, path: string): number | undefined {
   if (value === undefined || value === null) {
     return undefined;
+  }
+  return asNumber(value, path);
+}
+
+function optionalNullableNumber(value: unknown, path: string): number | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null) {
+    return null;
   }
   return asNumber(value, path);
 }

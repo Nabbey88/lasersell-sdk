@@ -255,6 +255,15 @@ class StreamSession:
             handle = self._find_position(int(message["position_id"]))
             return StreamEvent(type="trade_tick", message=message, handle=handle)
 
+        if message_type == "mirror_buy_signal":
+            return StreamEvent(type="mirror_buy_signal", message=message)
+
+        if message_type == "mirror_buy_failed":
+            return StreamEvent(type="mirror_buy_failed", message=message)
+
+        if message_type == "mirror_wallet_auto_disabled":
+            return StreamEvent(type="mirror_wallet_auto_disabled", message=message)
+
         return StreamEvent(type="message", message=message)
 
     def _find_position(self, position_id: int, token_account: str | None = None) -> PositionHandle | None:

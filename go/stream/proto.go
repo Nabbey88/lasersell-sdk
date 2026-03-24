@@ -114,8 +114,21 @@ type AutoBuyConfigMsg struct {
 
 // WatchWalletEntryMsg is a single watched wallet entry with optional auto-buy config.
 type WatchWalletEntryMsg struct {
-	Pubkey  string            `json:"pubkey"`
-	AutoBuy *AutoBuyConfigMsg `json:"auto_buy,omitempty"`
+	Pubkey     string            `json:"pubkey"`
+	AutoBuy    *AutoBuyConfigMsg `json:"auto_buy,omitempty"`
+	MirrorSell bool              `json:"mirror_sell,omitempty"`
+}
+
+// MirrorConfigMsg configures mirror trading parameters.
+type MirrorConfigMsg struct {
+	MaxPositionsPerWallet uint32   `json:"max_positions_per_wallet,omitempty"`
+	CooldownSec           uint64   `json:"cooldown_sec,omitempty"`
+	SkipCreatorTokens     bool     `json:"skip_creator_tokens,omitempty"`
+	MaxActiveSol          float64  `json:"max_active_sol,omitempty"`
+	BuySlippageBps        uint16   `json:"buy_slippage_bps,omitempty"`
+	MinLiquiditySol       *float64 `json:"min_liquidity_sol,omitempty"`
+	MaxEntryDriftPct      *float64 `json:"max_entry_drift_pct,omitempty"`
+	MaxConsecutiveLosses  *uint32  `json:"max_consecutive_losses,omitempty"`
 }
 
 // ClientMessageType is the stream protocol discriminator for client messages.
@@ -129,7 +142,8 @@ const (
 	ClientMessageTypeRequestExitSignal ClientMessageType = "request_exit_signal"
 	ClientMessageTypeUpdateWallets      ClientMessageType = "update_wallets"
 	ClientMessageTypeUpdateWatchWallets      ClientMessageType = "update_watch_wallets"
-	ClientMessageTypeUpdatePositionStrategy ClientMessageType = "UpdatePositionStrategy"
+	ClientMessageTypeUpdatePositionStrategy ClientMessageType = "update_position_strategy"
+	ClientMessageTypeMirrorBuyResult        ClientMessageType = "mirror_buy_result"
 )
 
 // ClientMessage is a tagged client command payload.
@@ -151,6 +165,7 @@ type ConfigureClientMessage struct {
 	SendMode      *string               `json:"send_mode,omitempty"`
 	TipLamports   *uint64               `json:"tip_lamports,omitempty"`
 	WatchWallets  []WatchWalletEntryMsg `json:"watch_wallets,omitempty"`
+	MirrorConfig  *MirrorConfigMsg      `json:"mirror_config,omitempty"`
 }
 
 func (ConfigureClientMessage) ClientMessageType() ClientMessageType {
@@ -215,6 +230,16 @@ func (UpdatePositionStrategyClientMessage) ClientMessageType() ClientMessageType
 	return ClientMessageTypeUpdatePositionStrategy
 }
 
+// MirrorBuyResultClientMessage reports the result of a mirror buy attempt.
+type MirrorBuyResultClientMessage struct {
+	Mint    string `json:"mint"`
+	Success bool   `json:"success"`
+}
+
+func (MirrorBuyResultClientMessage) ClientMessageType() ClientMessageType {
+	return ClientMessageTypeMirrorBuyResult
+}
+
 // ServerMessageType is the stream protocol discriminator for server messages.
 type ServerMessageType string
 
@@ -227,8 +252,11 @@ const (
 	ServerMessageTypePositionOpened   ServerMessageType = "position_opened"
 	ServerMessageTypePositionClosed   ServerMessageType = "position_closed"
 	ServerMessageTypeExitSignalWithTx    ServerMessageType = "exit_signal_with_tx"
-	ServerMessageTypeLiquiditySnapshot ServerMessageType = "liquidity_snapshot"
-	ServerMessageTypeTradeTick         ServerMessageType = "trade_tick"
+	ServerMessageTypeLiquiditySnapshot        ServerMessageType = "liquidity_snapshot"
+	ServerMessageTypeTradeTick                ServerMessageType = "trade_tick"
+	ServerMessageTypeMirrorBuySignal          ServerMessageType = "mirror_buy_signal"
+	ServerMessageTypeMirrorBuyFailed          ServerMessageType = "mirror_buy_failed"
+	ServerMessageTypeMirrorWalletAutoDisabled ServerMessageType = "mirror_wallet_auto_disabled"
 )
 
 // ServerMessage is a tagged stream event payload.
@@ -392,6 +420,47 @@ func (TradeTickServerMessage) ServerMessageType() ServerMessageType {
 	return ServerMessageTypeTradeTick
 }
 
+// MirrorBuySignalServerMessage carries an unsigned mirror buy transaction for signing.
+type MirrorBuySignalServerMessage struct {
+	SessionID        uint64            `json:"session_id"`
+	WatchedWallet    string            `json:"watched_wallet"`
+	Mint             string            `json:"mint"`
+	UserWallet       string            `json:"user_wallet"`
+	AmountQuoteUnits uint64            `json:"amount_quote_units"`
+	Input            string            `json:"input"`
+	UnsignedTxB64    string            `json:"unsigned_tx_b64"`
+	SlippageBps      uint16            `json:"slippage_bps"`
+	SendMode         *string           `json:"send_mode,omitempty"`
+	TipLamports      *uint64           `json:"tip_lamports,omitempty"`
+	MarketContext    *MarketContextMsg `json:"market_context,omitempty"`
+}
+
+func (MirrorBuySignalServerMessage) ServerMessageType() ServerMessageType {
+	return ServerMessageTypeMirrorBuySignal
+}
+
+// MirrorBuyFailedServerMessage reports a failed mirror buy attempt.
+type MirrorBuyFailedServerMessage struct {
+	WatchedWallet string `json:"watched_wallet"`
+	Mint          string `json:"mint"`
+	Reason        string `json:"reason"`
+}
+
+func (MirrorBuyFailedServerMessage) ServerMessageType() ServerMessageType {
+	return ServerMessageTypeMirrorBuyFailed
+}
+
+// MirrorWalletAutoDisabledServerMessage reports that a watched wallet was auto-disabled.
+type MirrorWalletAutoDisabledServerMessage struct {
+	WatchedWallet string `json:"watched_wallet"`
+	Reason        string `json:"reason"`
+	LossCount     uint32 `json:"loss_count"`
+}
+
+func (MirrorWalletAutoDisabledServerMessage) ServerMessageType() ServerMessageType {
+	return ServerMessageTypeMirrorWalletAutoDisabled
+}
+
 // ClientMessageFromText decodes a client message JSON string.
 func ClientMessageFromText(text string) (ClientMessage, error) {
 	return ClientMessageFromJSON([]byte(text))
@@ -451,6 +520,12 @@ func ClientMessageFromJSON(data []byte) (ClientMessage, error) {
 			return nil, fmt.Errorf("decode UpdatePositionStrategy client message: %w", err)
 		}
 		return msg, nil
+	case string(ClientMessageTypeMirrorBuyResult):
+		var msg MirrorBuyResultClientMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			return nil, fmt.Errorf("decode MirrorBuyResult client message: %w", err)
+		}
+		return msg, nil
 	default:
 		return nil, fmt.Errorf("unsupported client message type: %s", envelope.Type)
 	}
@@ -495,6 +570,18 @@ func decodeConfigureClientMessage(data []byte) (ClientMessage, error) {
 		var tipLamports uint64
 		if err := json.Unmarshal(tipRaw, &tipLamports); err == nil {
 			msg.TipLamports = &tipLamports
+		}
+	}
+	if watchWalletsRaw, ok := raw["watch_wallets"]; ok {
+		var watchWallets []WatchWalletEntryMsg
+		if err := json.Unmarshal(watchWalletsRaw, &watchWallets); err == nil {
+			msg.WatchWallets = watchWallets
+		}
+	}
+	if mirrorConfigRaw, ok := raw["mirror_config"]; ok {
+		var mirrorConfig MirrorConfigMsg
+		if err := json.Unmarshal(mirrorConfigRaw, &mirrorConfig); err == nil {
+			msg.MirrorConfig = &mirrorConfig
 		}
 	}
 
@@ -598,6 +685,16 @@ func ClientMessageToJSON(message ClientMessage) ([]byte, error) {
 			return nil, fmt.Errorf("client message cannot be nil")
 		}
 		return ClientMessageToJSON(*msg)
+	case MirrorBuyResultClientMessage:
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			MirrorBuyResultClientMessage
+		}{Type: string(ClientMessageTypeMirrorBuyResult), MirrorBuyResultClientMessage: msg})
+	case *MirrorBuyResultClientMessage:
+		if msg == nil {
+			return nil, fmt.Errorf("client message cannot be nil")
+		}
+		return ClientMessageToJSON(*msg)
 	default:
 		return nil, fmt.Errorf("unsupported client message type %T", message)
 	}
@@ -685,6 +782,24 @@ func ServerMessageFromJSON(data []byte) (ServerMessage, error) {
 		var msg TradeTickServerMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
 			return nil, fmt.Errorf("unmarshal trade_tick: %w", err)
+		}
+		return msg, nil
+	case string(ServerMessageTypeMirrorBuySignal):
+		var msg MirrorBuySignalServerMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			return nil, fmt.Errorf("decode MirrorBuySignal server message: %w", err)
+		}
+		return msg, nil
+	case string(ServerMessageTypeMirrorBuyFailed):
+		var msg MirrorBuyFailedServerMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			return nil, fmt.Errorf("decode MirrorBuyFailed server message: %w", err)
+		}
+		return msg, nil
+	case string(ServerMessageTypeMirrorWalletAutoDisabled):
+		var msg MirrorWalletAutoDisabledServerMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			return nil, fmt.Errorf("decode MirrorWalletAutoDisabled server message: %w", err)
 		}
 		return msg, nil
 	default:
@@ -788,6 +903,36 @@ func ServerMessageToJSON(message ServerMessage) ([]byte, error) {
 			TradeTickServerMessage
 		}{Type: string(ServerMessageTypeTradeTick), TradeTickServerMessage: msg})
 	case *TradeTickServerMessage:
+		if msg == nil {
+			return nil, fmt.Errorf("server message cannot be nil")
+		}
+		return ServerMessageToJSON(*msg)
+	case MirrorBuySignalServerMessage:
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			MirrorBuySignalServerMessage
+		}{Type: string(ServerMessageTypeMirrorBuySignal), MirrorBuySignalServerMessage: msg})
+	case *MirrorBuySignalServerMessage:
+		if msg == nil {
+			return nil, fmt.Errorf("server message cannot be nil")
+		}
+		return ServerMessageToJSON(*msg)
+	case MirrorBuyFailedServerMessage:
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			MirrorBuyFailedServerMessage
+		}{Type: string(ServerMessageTypeMirrorBuyFailed), MirrorBuyFailedServerMessage: msg})
+	case *MirrorBuyFailedServerMessage:
+		if msg == nil {
+			return nil, fmt.Errorf("server message cannot be nil")
+		}
+		return ServerMessageToJSON(*msg)
+	case MirrorWalletAutoDisabledServerMessage:
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			MirrorWalletAutoDisabledServerMessage
+		}{Type: string(ServerMessageTypeMirrorWalletAutoDisabled), MirrorWalletAutoDisabledServerMessage: msg})
+	case *MirrorWalletAutoDisabledServerMessage:
 		if msg == nil {
 			return nil, fmt.Errorf("server message cannot be nil")
 		}

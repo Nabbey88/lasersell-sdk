@@ -1,6 +1,6 @@
 {
   "name": "@lasersell/lasersell-sdk",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "TypeScript SDK for the LaserSell API",
   "author": "LaserSell <support@lasersell.io>",
   "license": "MIT",

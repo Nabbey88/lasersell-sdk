@@ -1,6 +1,6 @@
 module github.com/lasersell/lasersell-sdk/go
 
-go 1.24.0
+go 1.25
 
 require (
 	github.com/gagliardetto/solana-go v1.14.0
@@ -16,7 +16,7 @@ require (
 	github.com/gagliardetto/treeout v0.1.4 // indirect
 	github.com/google/go-cmp v0.6.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
-	github.com/klauspost/compress v1.13.6 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/logrusorgru/aurora v2.0.3+incompatible // indirect
 	github.com/mattn/go-colorable v0.1.4 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
